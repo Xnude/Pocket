@@ -52,15 +52,14 @@ jobs:
           ninja --version
           cmake --version | head -1
 
-      - name: Set up Android NDK
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: 12266719
-
-      - name: Install NDK r27
+      - name: Install NDK r27 (pakai SDK bawaan runner)
         run: |
-          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;${NDK_VERSION}" > /dev/null
+          # Runner ubuntu-latest sudah punya Android SDK + cmdline-tools.
+          # Jangan pakai android-actions/setup-android: paket default-nya
+          # 'tools' sudah tidak ada di repositori SDK (sdkmanager exit 1).
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" "ndk;${NDK_VERSION}"
           echo "NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
           echo "NDK_BIN=$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
           echo "NDK_SYSROOT=$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/sysroot" >> "$GITHUB_ENV"
