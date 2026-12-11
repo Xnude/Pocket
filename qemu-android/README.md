@@ -66,6 +66,18 @@ gagal):
   `&& !defined(__ANDROID__)`, jadi di Android case mq tidak
   dikompilasi dan guest otomatis mendapat `-ENOSYS` dari
   `default:` di `do_syscall1` (guest tidak memakai mq).
+- **SysV IPC** (`semget`/`semctl`/`msgget`/`msgctl`/`shmget`/
+  `shmctl`): Bionic tidak punya fungsinya (struct-nya ada,
+  fungsinya tidak). Di-stub sebagai fungsi `static` yang
+  mengembalikan `-1` + `errno = ENOSYS` di `linux-user/syscall.c`
+  (guest tidak memakai SysV IPC). Definisi `union semun` qemu
+  dibungkus `#ifndef __ANDROID__` karena Bionic `<sys/sem.h>`
+  sudah mendefinisikannya (redefinition error).
+- **`struct host_termios`**: NDK `<linux/termios.h>` tidak
+  mendefinisikan `struct termios`, sehingga `#define termios
+  host_termios` membuat `struct host_termios` incomplete.
+  Didefinisikan langsung di `linux-user/syscall.c` (layout
+  standar Linux) di bawah `#ifdef __ANDROID__`.
 
 Kedua patch hanya aktif saat `__ANDROID__` terdefinisi (NDK clang),
 jadi build Linux biasa tidak berubah.

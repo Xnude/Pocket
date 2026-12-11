@@ -61,7 +61,69 @@
  
 --- a/linux-user/syscall.c
 +++ b/linux-user/syscall.c
-@@ -1247,7 +1247,7 @@
+@@ -93,6 +93,61 @@
+ #define ltchars host_ltchars /* same as target */
+ 
+ #include <linux/termios.h>
++#ifdef __ANDROID__
++/* NDK <linux/termios.h> does not define struct termios, so the
++ * '#define termios host_termios' above leaves struct host_termios
++ * incomplete. Define it directly (standard Linux layout). */
++struct host_termios {
++    unsigned int c_iflag;
++    unsigned int c_oflag;
++    unsigned int c_cflag;
++    unsigned int c_lflag;
++    unsigned char c_line;
++    unsigned char c_cc[32];
++    unsigned int c_ispeed;
++    unsigned int c_ospeed;
++};
++
++/* Bionic has no SysV IPC functions. The guest does not use SysV IPC;
++ * stub them to return ENOSYS so the code compiles and the guest
++ * gets ENOSYS (same behaviour as the seccomp patch). */
++static int semget(key_t key, int nsems, int semflg)
++{
++    (void)key; (void)nsems; (void)semflg;
++    errno = ENOSYS;
++    return -1;
++}
++static int semctl(int semid, int semnum, int cmd, ...)
++{
++    (void)semid; (void)semnum; (void)cmd;
++    errno = ENOSYS;
++    return -1;
++}
++static int msgget(key_t key, int msgflg)
++{
++    (void)key; (void)msgflg;
++    errno = ENOSYS;
++    return -1;
++}
++static int msgctl(int msqid, int cmd, struct msqid_ds *buf)
++{
++    (void)msqid; (void)cmd; (void)buf;
++    errno = ENOSYS;
++    return -1;
++}
++static int shmget(key_t key, size_t size, int shmflg)
++{
++    (void)key; (void)size; (void)shmflg;
++    errno = ENOSYS;
++    return -1;
++}
++static int shmctl(int shmid, int cmd, struct shmid_ds *buf)
++{
++    (void)shmid; (void)cmd; (void)buf;
++    errno = ENOSYS;
++    return -1;
++}
++#endif
+ #include <linux/unistd.h>
+ #include <linux/cdrom.h>
+ #include <linux/hdreg.h>
+@@ -1247,7 +1302,7 @@
  }
  #endif
  
@@ -70,7 +132,22 @@
  #include <mqueue.h>
  
  static inline abi_long copy_from_user_mq_attr(struct mq_attr *attr,
-@@ -12917,7 +12917,7 @@
+@@ -3859,12 +3914,14 @@
+     return 0;
+ }
+ 
++#ifndef __ANDROID__
+ union semun {
+ 	int val;
+ 	struct semid_ds *buf;
+ 	unsigned short *array;
+ 	struct seminfo *__buf;
+ };
++#endif /* !defined(__ANDROID__) */
+ 
+ union target_semun {
+ 	int val;
+@@ -12917,7 +12974,7 @@
  #endif
  #endif
  
