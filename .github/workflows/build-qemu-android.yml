@@ -229,12 +229,16 @@ jobs:
           cd "$WORKDIR"
           mkdir -p qemu-build
           cd qemu-build
-          # NDK pakai clang (bukan gcc), jadi set tool via env var; JANGAN
-          # pakai --cross-prefix (configure akan mencari <prefix>gcc yang
-          # tidak ada di NDK). Cross file meson mengatur compiler untuk
-          # build sebenarnya.
-          export CC="${NDK_BIN}/aarch64-linux-android24-clang --sysroot=${NDK_SYSROOT}"
-          export CXX="${NDK_BIN}/aarch64-linux-android24-clang++ --sysroot=${NDK_SYSROOT}"
+          # CATATAN: qemu 9.1.1 configure TIDAK menerima --cross-file
+          # (bukan opsi configure; cross file dibuat sendiri oleh
+          # configure dari tool/env var). Jadi biarkan configure
+          # men-generate config-meson.cross: --cross-prefix hanya
+          # menandai cross_compile=yes, tool diambil dari env var,
+          # --sysroot + -L$PREFIX/lib lewat CFLAGS/LDFLAGS.
+          # PKG_CONFIG harus di-set eksplisit, kalau tidak configure
+          # memakai <cross-prefix>pkg-config yang tidak ada.
+          export CC="${NDK_BIN}/aarch64-linux-android24-clang"
+          export CXX="${NDK_BIN}/aarch64-linux-android24-clang++"
           export AR="${NDK_BIN}/llvm-ar"
           export AS="${NDK_BIN}/llvm-as"
           export LD="${NDK_BIN}/ld.lld"
@@ -242,12 +246,17 @@ jobs:
           export NM="${NDK_BIN}/llvm-nm"
           export STRIP="${NDK_BIN}/llvm-strip"
           export OBJCOPY="${NDK_BIN}/llvm-objcopy"
+          export PKG_CONFIG=pkg-config
+          export CFLAGS="--sysroot=${NDK_SYSROOT}"
+          export CXXFLAGS="--sysroot=${NDK_SYSROOT}"
+          export LDFLAGS="--sysroot=${NDK_SYSROOT} -L${PREFIX}/lib"
           "../qemu-${QEMU_VERSION}/configure" \
             --target-list=i386-linux-user \
+            --cpu=aarch64 \
+            --cross-prefix=aarch64-linux-android24- \
             --disable-system --disable-tools --disable-docs \
             --disable-guest-agent --disable-capstone --disable-slirp \
             --disable-curl --disable-libssh --disable-werror \
-            --cross-file="$CROSS_FILE" \
             --prefix="$PREFIX/qemu-install"
           ninja -j"$(nproc)" qemu-i386
           echo "== hasil build =="
