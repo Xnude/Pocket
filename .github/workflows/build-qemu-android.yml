@@ -107,9 +107,18 @@ jobs:
           curl -sL -o glib-${GLIB_VERSION}.tar.xz https://download.gnome.org/sources/glib/${GLIB_VERSION%.*}/glib-${GLIB_VERSION}.tar.xz
           curl -sL -o libffi-${LIBFFI_VERSION}.tar.gz https://github.com/libffi/libffi/releases/download/v${LIBFFI_VERSION}/libffi-${LIBFFI_VERSION}.tar.gz
           curl -sL -o pcre2-${PCRE2_VERSION}.tar.gz https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VERSION}/pcre2-${PCRE2_VERSION}.tar.gz
-          curl -sL -o zlib-${ZLIB_VERSION}.tar.gz https://www.zlib.net/zlib-${ZLIB_VERSION}.tar.gz
+          curl -sL -o zlib-${ZLIB_VERSION}.tar.gz https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz
           ls -l *.tar.*
-          for f in *.tar.*; do echo "== $f =="; tar -tf "$f" | head -2; done
+          # Verifikasi dini: semua file harus berupa arsip, bukan halaman HTML
+          # (kalau URL redirect ke halaman error, build gagal di sini, bukan
+          # di tengah step build).
+          for f in *.tar.*; do
+            echo "== $f: $(file -b "$f" | cut -c1-80)"
+            case "$(file -b "$f")" in
+              *HTML*|*text*) echo "DOWNLOAD GAGAL (bukan arsip): $f"; exit 1;;
+            esac
+            tar -tf "$f" > /dev/null || { echo "ARSIP RUSAK: $f"; exit 1; }
+          done
 
       - name: Apply qemu patch
         run: |
