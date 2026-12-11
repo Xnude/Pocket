@@ -181,7 +181,7 @@ jobs:
             -Dtests=false -Dman=false -Dnls=disabled \
             -Dlibmount=disabled -Dselinux=disabled -Dsysprof=disabled \
             -Dglib_debug=disabled -Dintrospection=disabled \
-            -Ddocumentation=false -Ddtrace=disabled -Dsystemtap=disabled
+            -Ddocumentation=false -Ddtrace=false -Dsystemtap=false
           ninja -C glib-build install
           ls -l "$PREFIX/lib/libglib-2.0.a"
           pkg-config --modversion glib-2.0
