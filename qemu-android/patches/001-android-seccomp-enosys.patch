@@ -1,0 +1,66 @@
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -13763,6 +13763,63 @@
+     CPUState *cpu = env_cpu(cpu_env);
+     abi_long ret;
+ 
++    /*
++     * Android seccomp workaround (qemu-android-seccomp-enosys).
++     *
++     * Android installs a seccomp-BPF whitelist on every app process. When
++     * qemu forwards a guest glibc syscall that is not on the whitelist
++     * (set_robust_list, rseq, ...) to the host kernel, the kernel kills
++     * the process with SIGSYS (exit 159). A seccomp filter installed on
++     * top cannot override that, because the kernel always takes the
++     * highest-precedence action across all filters (KILL/TRAP beats
++     * ERRNO). So these guest syscalls must never reach the host kernel
++     * at all. do_syscall() intercepts them here and returns
++     * -TARGET_ENOSYS; glibc takes its fallback path for all of them
++     * (robust list is optional, rseq is optional, clone3 falls back to
++     * clone, statx/faccessat2 fall back to fstatat/faccessat, openat2
++     * is not used by glibc for open).
++     *
++     * i386 numbers (linux-user/i386/syscall_32.tbl): set_robust_list
++     * 311, get_robust_list 312, statx 383, rseq 386, clone3 435,
++     * openat2 437, faccessat2 439. The TARGET_NR_* macros below resolve
++     * to these; each check is guarded by #ifdef so the file still
++     * compiles if a macro is missing on some target.
++     *
++     * The marker string is kept with __attribute__((used)) so the
++     * patched binary can be identified with `strings`.
++     */
++    static const char qemu_android_seccomp_enosys_marker[]
++        __attribute__((used)) = "qemu-android-seccomp-enosys";
++    (void)qemu_android_seccomp_enosys_marker;
++
++    /* Never forward these guest syscalls to the host kernel; answer
++     * -TARGET_ENOSYS so the guest glibc falls back. */
++    if (
++#ifdef TARGET_NR_set_robust_list
++        num == TARGET_NR_set_robust_list ||
++#endif
++#ifdef TARGET_NR_get_robust_list
++        num == TARGET_NR_get_robust_list ||
++#endif
++#ifdef TARGET_NR_rseq
++        num == TARGET_NR_rseq ||
++#endif
++#ifdef TARGET_NR_statx
++        num == TARGET_NR_statx ||
++#endif
++#ifdef TARGET_NR_clone3
++        num == TARGET_NR_clone3 ||
++#endif
++#ifdef TARGET_NR_faccessat2
++        num == TARGET_NR_faccessat2 ||
++#endif
++#ifdef TARGET_NR_openat2
++        num == TARGET_NR_openat2 ||
++#endif
++        0) {
++        return -TARGET_ENOSYS;
++    }
++
+ #ifdef DEBUG_ERESTARTSYS
+     /* Debug-only code for exercising the syscall-restart code paths
+      * in the per-architecture cpu main loops: restart every syscall

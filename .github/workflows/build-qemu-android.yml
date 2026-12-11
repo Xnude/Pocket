@@ -1,0 +1,228 @@
+name: Build patched qemu-i386 for Android
+
+# Cross-compile qemu-i386 (linux-user, qemu 9.1.1) untuk Android aarch64,
+# dengan patch yang mencegah syscall guest yang diblokir seccomp Android
+# (set_robust_list, rseq, ...) sampai ke kernel host (lihat
+# qemu-android/patches/001-android-seccomp-enosys.patch).
+#
+# Dependensi (glib + libffi + pcre2 + zlib) dibangun dari source sebagai
+# static library, lalu qemu di-link statis terhadap semuanya dan dinamis
+# terhadap Bionic (libc sistem Android). Output: satu file
+# libqemu_i386.so (binary qemu-i386) untuk arm64-v8a, drop-in
+# replacement untuk app/src/main/jniLibs/arm64-v8a/libqemu_i386.so.
+#
+# Dijalankan manual (workflow_dispatch) atau saat file di qemu-android/
+# berubah. TIDAK otomatis jalan tiap push ke main (build berat).
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'qemu-android/**'
+      - '.github/workflows/build-qemu-android.yml'
+
+jobs:
+  build-qemu-android:
+    name: Build qemu-i386 (Android arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    env:
+      NDK_VERSION: 27.2.12479018
+      ANDROID_API: 24
+      QEMU_VERSION: 9.1.1
+      GLIB_VERSION: 2.80.0
+      LIBFFI_VERSION: 3.4.6
+      PCRE2_VERSION: 10.44
+      ZLIB_VERSION: 1.3.1
+      PREFIX: /opt/qemu-deps
+      WORKDIR: ${{ github.workspace }}/qemu-android/build
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3 python3-pip pkg-config cmake \
+            gcc g++ make ninja-build gettext libmount-dev 2>&1 | tail -3
+          python3 -m pip install --break-system-packages -q meson
+          meson --version
+          ninja --version
+          cmake --version | head -1
+
+      - name: Set up Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: 12266719
+
+      - name: Install NDK r27
+        run: |
+          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;${NDK_VERSION}" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "NDK_BIN=$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
+          echo "NDK_SYSROOT=$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/sysroot" >> "$GITHUB_ENV"
+          ls "$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/" | grep -E "aarch64-linux-android24-clang|llvm-ar" | head -5
+
+      - name: Prepare directories and meson cross file
+        run: |
+          sudo mkdir -p "$PREFIX" "$WORKDIR"
+          sudo chown -R "$(id -u):$(id -g)" "$PREFIX" "$WORKDIR"
+          mkdir -p "$WORKDIR"
+          cat > "$WORKDIR/android-aarch64.ini" <<EOF
+          [binaries]
+          c = '${NDK_BIN}/aarch64-linux-android24-clang'
+          cpp = '${NDK_BIN}/aarch64-linux-android24-clang++'
+          ar = '${NDK_BIN}/llvm-ar'
+          strip = '${NDK_BIN}/llvm-strip'
+          pkg-config = 'pkg-config'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          [properties]
+          sys_root = '${NDK_SYSROOT}'
+          pkg_config_libdir = '${PREFIX}/lib/pkgconfig:${PREFIX}/share/pkgconfig:${PREFIX}/lib/aarch64-linux-android/pkgconfig'
+          needs_exe_wrapper = true
+          [built-in options]
+          c_args = ['--sysroot=${NDK_SYSROOT}']
+          c_link_args = ['--sysroot=${NDK_SYSROOT}']
+          cpp_args = ['--sysroot=${NDK_SYSROOT}']
+          cpp_link_args = ['--sysroot=${NDK_SYSROOT}']
+          EOF
+          cat "$WORKDIR/android-aarch64.ini"
+          export PATH="$NDK_BIN:$PATH"
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
+          echo "PATH=$NDK_BIN:$PATH" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig" >> "$GITHUB_ENV"
+          echo "CROSS_FILE=$WORKDIR/android-aarch64.ini" >> "$GITHUB_ENV"
+          "${NDK_BIN}/aarch64-linux-android24-clang" --version | head -1
+
+      - name: Download sources
+        run: |
+          cd "$WORKDIR"
+          curl -sL -o qemu-${QEMU_VERSION}.tar.xz https://download.qemu.org/qemu-${QEMU_VERSION}.tar.xz
+          curl -sL -o glib-${GLIB_VERSION}.tar.xz https://download.gnome.org/sources/glib/${GLIB_VERSION%.*}/glib-${GLIB_VERSION}.tar.xz
+          curl -sL -o libffi-${LIBFFI_VERSION}.tar.gz https://github.com/libffi/libffi/releases/download/v${LIBFFI_VERSION}/libffi-${LIBFFI_VERSION}.tar.gz
+          curl -sL -o pcre2-${PCRE2_VERSION}.tar.gz https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VERSION}/pcre2-${PCRE2_VERSION}.tar.gz
+          curl -sL -o zlib-${ZLIB_VERSION}.tar.gz https://www.zlib.net/zlib-${ZLIB_VERSION}.tar.gz
+          ls -l *.tar.*
+          for f in *.tar.*; do echo "== $f =="; tar -tf "$f" | head -2; done
+
+      - name: Apply qemu patch
+        run: |
+          cd "$WORKDIR"
+          tar -xJf qemu-${QEMU_VERSION}.tar.xz
+          cd qemu-${QEMU_VERSION}
+          patch -p1 < "${{ github.workspace }}/qemu-android/patches/001-android-seccomp-enosys.patch"
+          echo "Patch terpasang. Cek marker di source:"
+          grep -n "qemu-android-seccomp-enosys" linux-user/syscall.c | head -3
+
+      - name: Build zlib (static)
+        run: |
+          cd "$WORKDIR"
+          tar -xzf zlib-${ZLIB_VERSION}.tar.gz
+          cd zlib-${ZLIB_VERSION}
+          export CC="${NDK_BIN}/aarch64-linux-android24-clang --sysroot=${NDK_SYSROOT}"
+          export AR="${NDK_BIN}/llvm-ar"
+          export RANLIB="${NDK_BIN}/llvm-ranlib"
+          ./configure --static --prefix="$PREFIX"
+          make -j"$(nproc)" install
+          ls -l "$PREFIX/lib/libz.a"
+
+      - name: Build libffi (static, meson)
+        run: |
+          cd "$WORKDIR"
+          tar -xzf libffi-${LIBFFI_VERSION}.tar.gz
+          meson setup libffi-build libffi-${LIBFFI_VERSION} \
+            --cross-file="$CROSS_FILE" --prefix="$PREFIX" \
+            --default-library=static --buildtype=release
+          ninja -C libffi-build install
+          ls -l "$PREFIX/lib/libffi.a" "$PREFIX/lib/pkgconfig/libffi.pc"
+
+      - name: Build pcre2 (static, cmake)
+        run: |
+          cd "$WORKDIR"
+          tar -xzf pcre2-${PCRE2_VERSION}.tar.gz
+          cmake -S pcre2-${PCRE2_VERSION} -B pcre2-build \
+            -DCMAKE_TOOLCHAIN_FILE="${NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-${ANDROID_API} \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DPCRE2_BUILD_PCRE2_8=ON -DPCRE2_BUILD_PCRE2_16=OFF -DPCRE2_BUILD_PCRE2_32=OFF \
+            -DPCRE2_BUILD_TESTS=OFF -DPCRE2_BUILD_PCRE2GREP=OFF \
+            -DPCRE2_BUILD_PCRE2TEST=OFF
+          cmake --build pcre2-build -j"$(nproc)" --target install
+          ls -l "$PREFIX/lib/libpcre2-8.a" "$PREFIX/lib/pkgconfig/libpcre2-8.pc"
+
+      - name: Build glib (static, meson)
+        run: |
+          cd "$WORKDIR"
+          tar -xJf glib-${GLIB_VERSION}.tar.xz
+          meson setup glib-build glib-${GLIB_VERSION} \
+            --cross-file="$CROSS_FILE" --prefix="$PREFIX" \
+            --default-library=static --buildtype=release \
+            -Dtests=false -Dman=false -Dnls=disabled \
+            -Dlibmount=disabled -Dselinux=disabled -Dsysprof=disabled \
+            -Dglib_debug=disabled -Dintrospection=disabled \
+            -Ddocumentation=false -Ddtrace=disabled -Dsystemtap=disabled
+          ninja -C glib-build install
+          ls -l "$PREFIX/lib/libglib-2.0.a"
+          pkg-config --modversion glib-2.0
+
+      - name: Build qemu-i386 (linux-user, patched)
+        run: |
+          cd "$WORKDIR"
+          mkdir -p qemu-build
+          cd qemu-build
+          # NDK pakai clang (bukan gcc), jadi set tool via env var; JANGAN
+          # pakai --cross-prefix (configure akan mencari <prefix>gcc yang
+          # tidak ada di NDK). Cross file meson mengatur compiler untuk
+          # build sebenarnya.
+          export CC="${NDK_BIN}/aarch64-linux-android24-clang --sysroot=${NDK_SYSROOT}"
+          export CXX="${NDK_BIN}/aarch64-linux-android24-clang++ --sysroot=${NDK_SYSROOT}"
+          export AR="${NDK_BIN}/llvm-ar"
+          export AS="${NDK_BIN}/llvm-as"
+          export LD="${NDK_BIN}/ld.lld"
+          export RANLIB="${NDK_BIN}/llvm-ranlib"
+          export NM="${NDK_BIN}/llvm-nm"
+          export STRIP="${NDK_BIN}/llvm-strip"
+          export OBJCOPY="${NDK_BIN}/llvm-objcopy"
+          "../qemu-${QEMU_VERSION}/configure" \
+            --target-list=i386-linux-user \
+            --disable-system --disable-tools --disable-docs \
+            --disable-guest-agent --disable-capstone --disable-slirp \
+            --disable-curl --disable-libssh --disable-werror \
+            --cross-file="$CROSS_FILE" \
+            --prefix="$PREFIX/qemu-install"
+          ninja -j"$(nproc)" qemu-i386
+          echo "== hasil build =="
+          ls -l qemu-i386
+          file qemu-i386
+
+      - name: Verify patched binary
+        run: |
+          cd "$WORKDIR/qemu-build"
+          echo "== marker string (harus ketemu) =="
+          strings qemu-i386 | grep -F "qemu-android-seccomp-enosys" \
+            && echo "MARKER OK" || { echo "MARKER TIDAK KETEMU"; exit 1; }
+          echo "== dependensi dinamis (harus hanya lib sistem Android) =="
+          "${NDK_BIN}/llvm-readelf" -d qemu-i386 | grep -i "NEEDED" || true
+          echo "== ukuran =="
+          stat -c '%n %s bytes' qemu-i386
+          echo "== strip + salin sebagai libqemu_i386.so =="
+          "${NDK_BIN}/llvm-strip" qemu-i386 -o libqemu_i386.so
+          stat -c '%n %s bytes' libqemu_i386.so
+          strings libqemu_i386.so | grep -F "qemu-android-seccomp-enosys" \
+            && echo "MARKER OK setelah strip"
+
+      - name: Upload patched libqemu_i386.so
+        uses: actions/upload-artifact@v4
+        with:
+          name: libqemu_i386-patched-android
+          path: ${{ github.workspace }}/qemu-android/build/qemu-build/libqemu_i386.so
+          if-no-files-found: error
+          retention-days: 30
