@@ -267,13 +267,20 @@ class SampServerService : Service() {
     }
 
     private data class QemuMemoryProfile(
-        val reservedVa: String,
+        // null = JANGAN pakai -R sama sekali (tanpa reservasi VA). Dipakai
+        // sebagai fallback terakhir: qemu tidak memanggil probe_guest_base,
+        // jadi tidak bisa gagal "Unable to find a guest_base". Guest di-load
+        // di alamat ELF-nya (rendah) yang biasanya masih kosong di Android.
+        // Catatan: -R 0 TIDAK sama dengan tanpa -R — di qemu 9.1.1, -R 0
+        // malah meminta reservasi selebar alamat guest (4 GB) sehingga
+        // selalu gagal di HP RAM 4 GB.
+        val reservedVa: String?,
         val guestBase: String? = null
     ) {
-        fun describeArgs(): String = if (guestBase != null) {
-            "-R $reservedVa -B $guestBase"
-        } else {
-            "-R $reservedVa"
+        fun describeArgs(): String = when {
+            reservedVa == null -> "tanpa reservasi VA"
+            guestBase != null -> "-R $reservedVa -B $guestBase"
+            else -> "-R $reservedVa"
         }
     }
 
@@ -287,14 +294,14 @@ class SampServerService : Service() {
                 QemuMemoryProfile(AppConstants.QEMU_RESERVE_512M, AppConstants.QEMU_GUEST_BASE_8G),
                 QemuMemoryProfile(AppConstants.QEMU_RESERVE_256M, AppConstants.QEMU_GUEST_BASE_4G),
                 QemuMemoryProfile(AppConstants.QEMU_RESERVE_256M, AppConstants.QEMU_GUEST_BASE_512M),
-                QemuMemoryProfile(AppConstants.QEMU_FALLBACK_RESERVED_VA, null)
+                QemuMemoryProfile(null, null)
             )
         } else {
             listOf(
                 QemuMemoryProfile(AppConstants.QEMU_RESERVED_VA, null),
                 QemuMemoryProfile(AppConstants.QEMU_RESERVE_512M, null),
                 QemuMemoryProfile(AppConstants.QEMU_RESERVE_256M, null),
-                QemuMemoryProfile(AppConstants.QEMU_FALLBACK_RESERVED_VA, null)
+                QemuMemoryProfile(null, null)
             )
         }
     }
@@ -317,8 +324,10 @@ class SampServerService : Service() {
         val memoryProfile = memoryProfiles[profileIndex]
         val command = buildList {
             add(paths.qemuBinary.absolutePath)
-            add("-R")
-            add(memoryProfile.reservedVa)
+            if (memoryProfile.reservedVa != null) {
+                add("-R")
+                add(memoryProfile.reservedVa)
+            }
             if (memoryProfile.guestBase != null) {
                 add("-B")
                 add(memoryProfile.guestBase)
