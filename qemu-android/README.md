@@ -82,6 +82,11 @@ gagal):
   `vhangup`, `setdomainname`): di-stub `static` yang
   mengembalikan `-1` + `errno = ENOSYS` (guest tidak
   memakainya).
+- **Nama field struct IPC**: `struct msqid_ds` Bionic memakai
+  `msg_cbytes`, bukan `__msg_cbytes` (glibc). Dua baris di
+  `target_to_host_msqid_ds`/`host_to_target_msqid_ds` yang
+  mengakses field host diganti kondisional di bawah
+  `#ifdef __ANDROID__`.
 
 Kedua patch hanya aktif saat `__ANDROID__` terdefinisi (NDK clang),
 jadi build Linux biasa tidak berubah.

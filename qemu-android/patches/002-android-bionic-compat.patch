@@ -168,7 +168,31 @@
  
  union target_semun {
  	int val;
-@@ -12917,7 +12995,7 @@
+@@ -4138,7 +4216,11 @@
+     host_md->msg_stime = tswapal(target_md->msg_stime);
+     host_md->msg_rtime = tswapal(target_md->msg_rtime);
+     host_md->msg_ctime = tswapal(target_md->msg_ctime);
++#ifdef __ANDROID__
++    host_md->msg_cbytes = tswapal(target_md->__msg_cbytes);
++#else
+     host_md->__msg_cbytes = tswapal(target_md->__msg_cbytes);
++#endif
+     host_md->msg_qnum = tswapal(target_md->msg_qnum);
+     host_md->msg_qbytes = tswapal(target_md->msg_qbytes);
+     host_md->msg_lspid = tswapal(target_md->msg_lspid);
+@@ -4159,7 +4241,11 @@
+     target_md->msg_stime = tswapal(host_md->msg_stime);
+     target_md->msg_rtime = tswapal(host_md->msg_rtime);
+     target_md->msg_ctime = tswapal(host_md->msg_ctime);
++#ifdef __ANDROID__
++    target_md->__msg_cbytes = tswapal(host_md->msg_cbytes);
++#else
+     target_md->__msg_cbytes = tswapal(host_md->__msg_cbytes);
++#endif
+     target_md->msg_qnum = tswapal(host_md->msg_qnum);
+     target_md->msg_qbytes = tswapal(host_md->msg_qbytes);
+     target_md->msg_lspid = tswapal(host_md->msg_lspid);
+@@ -12917,7 +13003,7 @@
  #endif
  #endif
  
