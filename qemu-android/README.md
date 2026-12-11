@@ -58,6 +58,14 @@ gagal):
   helper `qemu_sigorset()` (OR dua sigset lewat
   `sigismember`/`sigaddset`) + `#define sigorset qemu_sigorset`,
   juga di bawah `#ifdef __ANDROID__`.
+- **POSIX message queues** (`<mqueue.h>`, `mq_open`/`mq_unlink`/
+  `mq_timedsend`/…): Bionic tidak punya header maupun fungsinya.
+  Kedua guard `#if defined(TARGET_NR_mq_open) &&
+  defined(__NR_mq_open)` di `linux-user/syscall.c` (include +
+  helper, dan semua case mq di `do_syscall1`) ditambah
+  `&& !defined(__ANDROID__)`, jadi di Android case mq tidak
+  dikompilasi dan guest otomatis mendapat `-ENOSYS` dari
+  `default:` di `do_syscall1` (guest tidak memakai mq).
 
 Kedua patch hanya aktif saat `__ANDROID__` terdefinisi (NDK clang),
 jadi build Linux biasa tidak berubah.

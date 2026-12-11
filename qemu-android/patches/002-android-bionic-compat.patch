@@ -59,3 +59,23 @@
  /* target_siginfo_t must fit in gdbstub's siginfo save area. */
  QEMU_BUILD_BUG_ON(sizeof(target_siginfo_t) > MAX_SIGINFO_LENGTH);
  
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -1247,7 +1247,7 @@
+ }
+ #endif
+ 
+-#if defined(TARGET_NR_mq_open) && defined(__NR_mq_open)
++#if defined(TARGET_NR_mq_open) && defined(__NR_mq_open) && !defined(__ANDROID__)
+ #include <mqueue.h>
+ 
+ static inline abi_long copy_from_user_mq_attr(struct mq_attr *attr,
+@@ -12917,7 +12917,7 @@
+ #endif
+ #endif
+ 
+-#if defined(TARGET_NR_mq_open) && defined(__NR_mq_open)
++#if defined(TARGET_NR_mq_open) && defined(__NR_mq_open) && !defined(__ANDROID__)
+     case TARGET_NR_mq_open:
+         {
+             struct mq_attr posix_mq_attr;
