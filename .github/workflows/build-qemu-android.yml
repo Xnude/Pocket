@@ -134,8 +134,10 @@ jobs:
           tar -xJf qemu-${QEMU_VERSION}.tar.xz
           cd qemu-${QEMU_VERSION}
           patch -p1 < "${{ github.workspace }}/qemu-android/patches/001-android-seccomp-enosys.patch"
+          patch -p1 < "${{ github.workspace }}/qemu-android/patches/002-android-bionic-compat.patch"
           echo "Patch terpasang. Cek marker di source:"
           grep -n "qemu-android-seccomp-enosys" linux-user/syscall.c | head -3
+          grep -n "__ANDROID__" linux-user/mmap.c linux-user/signal.c | head -4
 
       - name: Build zlib (static)
         run: |

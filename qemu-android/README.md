@@ -43,6 +43,25 @@ dijaga `#ifdef`.
 String penanda di binary (cek dengan `strings`):
 `qemu-android-seccomp-enosys`
 
+## Patch 002: kompatibilitas Bionic (`002-android-bionic-compat.patch`)
+
+Bionic (libc Android) tidak punya dua hal yang dipakai qemu
+linux-user, sehingga build gagal di `linux-user/mmap.c` dan
+`linux-user/signal.c` (340/342 target berhasil, hanya 2 file ini
+gagal):
+
+- **SysV shared memory** (`shmctl`/`shmat`/`shmdt`): Bionic tidak
+  menyediakannya. `target_shmat()`/`target_shmdt()` di-stub jadi
+  `return -TARGET_ENOSYS` di bawah `#ifdef __ANDROID__` (guest
+  tidak memakainya).
+- **`sigorset()`**: fungsi glibc yang tidak ada di Bionic. Diganti
+  helper `qemu_sigorset()` (OR dua sigset lewat
+  `sigismember`/`sigaddset`) + `#define sigorset qemu_sigorset`,
+  juga di bawah `#ifdef __ANDROID__`.
+
+Kedua patch hanya aktif saat `__ANDROID__` terdefinisi (NDK clang),
+jadi build Linux biasa tidak berubah.
+
 ## Verifikasi tanpa HP (wajib sebelum kirim APK)
 
 Build qemu-i386 dari source yang sudah dipatch di Linux x86_64,

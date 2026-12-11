@@ -1,0 +1,61 @@
+--- a/linux-user/mmap.c
++++ b/linux-user/mmap.c
+@@ -1290,6 +1290,11 @@
+ abi_ulong target_shmat(CPUArchState *cpu_env, int shmid,
+                        abi_ulong shmaddr, int shmflg)
+ {
++    /* Bionic has no SysV shared memory (shmget/shmat/shmctl/shmdt).
++     * The guest does not use it; return ENOSYS like the seccomp patch. */
++#ifdef __ANDROID__
++    return -TARGET_ENOSYS;
++#else
+     CPUState *cpu = env_cpu(cpu_env);
+     struct shmid_ds shm_info;
+     int ret;
+@@ -1458,10 +1463,15 @@
+         }
+     }
+     return shmaddr;
++#endif
+ }
+ 
+ abi_long target_shmdt(abi_ulong shmaddr)
+ {
++    /* Bionic has no SysV shared memory; guest does not use it. */
++#ifdef __ANDROID__
++    return -TARGET_ENOSYS;
++#else
+     abi_long rv;
+ 
+     /* shmdt pointers are always untagged */
+@@ -1482,4 +1492,5 @@
+         }
+     }
+     return rv;
++#endif
+ }
+--- a/linux-user/signal.c
++++ b/linux-user/signal.c
+@@ -35,6 +35,22 @@
+ #include "user/safe-syscall.h"
+ #include "tcg/tcg.h"
+ 
++#ifdef __ANDROID__
++/* Bionic lacks sigorset(); OR two sigsets via sigismember/sigaddset. */
++static void qemu_sigorset(sigset_t *dest, const sigset_t *a, const sigset_t *b)
++{
++    int i;
++
++    sigemptyset(dest);
++    for (i = 1; i <= NSIG; i++) {
++        if (sigismember(a, i) || sigismember(b, i)) {
++            sigaddset(dest, i);
++        }
++    }
++}
++#define sigorset qemu_sigorset
++#endif
++
+ /* target_siginfo_t must fit in gdbstub's siginfo save area. */
+ QEMU_BUILD_BUG_ON(sizeof(target_siginfo_t) > MAX_SIGINFO_LENGTH);
+ 
