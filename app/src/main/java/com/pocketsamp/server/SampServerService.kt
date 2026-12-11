@@ -239,6 +239,10 @@ class SampServerService : Service() {
             return@withLock
         }
 
+        // Normalisasi baris plugins di server.cfg (nama file .so persis +
+        // huruf besar/kecil) supaya samp03svr bisa menemukan pluginnya.
+        normalizePluginsLine(serverDir)
+
         val cfg = ServerCfgRepository().load(folderPath).getOrNull()
         val port = cfg?.port?.toIntOrNull()?.takeIf { it in 1..65535 }
             ?: AppConstants.DEFAULT_SAMP_PORT
@@ -645,28 +649,172 @@ class SampServerService : Service() {
             return@withLock
         }
 
+        // Idempotent: stop sudah berjalan (STOPPING) atau sudah pernah dicoba
+        // dan gagal (ERROR + stopRequested) untuk proses ini — abaikan
+        // pemanggilan berikutnya supaya tidak spam log "Menghentikan server..."
+        // dan tidak mengulang urutan stop. Proses yang nyangkut setelah
+        // SIGKILL hanya bisa mati dengan restart HP (lihat pesan ERROR).
+        if (snapshot.status == ServiceStatus.STOPPING) {
+            return@withLock
+        }
+        if (snapshot.status == ServiceStatus.ERROR && stopRequested.get()) {
+            return@withLock
+        }
+
         stopRequested.set(true)
         updateSnapshot(snapshot.copy(status = ServiceStatus.STOPPING))
         appendLog("[PocketSamp] Menghentikan server...")
 
         if (activeRconPassword.isNotBlank()) {
             RconClient.sendCommand(snapshot.port, activeRconPassword, "exit")
-            val deadline = System.currentTimeMillis() + AppConstants.STOP_GRACE_TIMEOUT_MS
-            while (process.isAlive && System.currentTimeMillis() < deadline) {
-                delay(150L)
-            }
+            waitForExit(process, AppConstants.STOP_GRACE_TIMEOUT_MS)
         }
 
         if (process.isAlive) {
             process.destroy()
-            val deadline = System.currentTimeMillis() + 1200L
-            while (process.isAlive && System.currentTimeMillis() < deadline) {
-                delay(100L)
-            }
+            waitForExit(process, 1200L)
         }
         if (process.isAlive) {
             process.destroyForcibly()
+            // Tunggu proses benar-benar mati setelah SIGKILL, jangan
+            // sekadar memanggil destroyForcibly() lalu pergi.
+            waitForExit(process, 5000L)
         }
+
+        if (!process.isAlive) {
+            activeProcess = null
+            updateSnapshot(
+                ServerRuntimeSnapshot(
+                    status = ServiceStatus.STOPPED,
+                    port = snapshot.port,
+                    profileName = snapshot.profileName
+                )
+            )
+            appendLog("[PocketSamp] Server berhenti.")
+            stopSelfCleanly()
+        } else {
+            // SIGKILL pun tidak membunuh proses — kemungkinan besar D-state
+            // (uninterruptible sleep). Jangan loop/spam, jangan biarkan
+            // status nyangkut di STOPPING: keluar ke ERROR dengan pesan jelas.
+            val msg = "Server tidak bisa dihentikan — proses nyangkut, restart HP"
+            appendLog("[PocketSamp] $msg")
+            updateSnapshot(
+                snapshot.copy(
+                    status = ServiceStatus.ERROR,
+                    errorDetail = msg
+                )
+            )
+        }
+    }
+
+    private suspend fun waitForExit(process: Process, timeoutMs: Long) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (process.isAlive && System.currentTimeMillis() < deadline) {
+            delay(100L)
+        }
+    }
+
+    /**
+     * Normalisasi baris `plugins` di server.cfg sebelum qemu dijalankan.
+     * samp03svr di Linux memanggil dlopen dengan nama PERSIS dari server.cfg
+     * (case-sensitive, tanpa penambahan ".so" otomatis), jadi token yang
+     * tidak cocok persis dengan file di plugins/ gagal load ("ga kebaca").
+     * Per token: (1) cocok persis -> biarkan; (2) cocok tanpa peduli huruf
+     * -> pakai nama file aslinya; (3) tambah ".so" lalu cocok persis -> pakai
+     * "<token>.so"; (4) tambah ".so" lalu cocok tanpa peduli huruf -> pakai
+     * nama file aslinya; (5) tidak cocok -> biarkan (server yang melaporkan).
+     * Kalau dua file hanya beda huruf, token dibiarkan + peringatan (ambigu).
+     * Backup server.cfg.bak hanya dibuat sekali saat pertama ada perubahan.
+     * Idempotent: kalau sudah benar, file tidak diubah.
+     */
+    private fun normalizePluginsLine(serverDir: File) {
+        val cfgFile = File(serverDir, AppConstants.SAMP_CFG_FILE)
+        if (!cfgFile.isFile) return
+        val pluginsDir = File(serverDir, "plugins")
+        if (!pluginsDir.isDirectory) return
+        val pluginFiles = pluginsDir.listFiles()
+            ?.filter { it.isFile }
+            ?.map { it.name }
+            .orEmpty()
+        if (pluginFiles.isEmpty()) return
+
+        val lines = try {
+            cfgFile.readLines(Charsets.UTF_8)
+        } catch (_: Exception) {
+            return
+        }
+        var changed = false
+        var logOld = ""
+        var logNew = ""
+        val newLines = mutableListOf<String>()
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")) {
+                newLines.add(line)
+                continue
+            }
+            val sep = trimmed.indexOfFirst { it == ' ' || it == '\t' }
+            if (sep <= 0) {
+                newLines.add(line)
+                continue
+            }
+            val key = trimmed.substring(0, sep).lowercase()
+            if (key != "plugins") {
+                newLines.add(line)
+                continue
+            }
+            val value = trimmed.substring(sep + 1).trim()
+            val tokens = value.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val joined = tokens.map { resolvePluginToken(it, pluginFiles) }.joinToString(" ")
+            if (joined != value) {
+                changed = true
+                if (logOld.isEmpty()) {
+                    logOld = value
+                    logNew = joined
+                }
+                newLines.add("plugins $joined")
+            } else {
+                newLines.add(line)
+            }
+        }
+        if (!changed) return
+        // Backup sekali saja (jangan timpa backup yang sudah ada).
+        val backupFile = File(serverDir, AppConstants.SAMP_CFG_FILE + ".bak")
+        if (!backupFile.isFile) {
+            runCatching { cfgFile.copyTo(backupFile, overwrite = false) }
+        }
+        try {
+            cfgFile.writeText(newLines.joinToString("\n") + "\n", Charsets.UTF_8)
+        } catch (_: Exception) {
+            return
+        }
+        appendLog("[PocketSamp] plugins di server.cfg dinormalisasi: $logOld -> $logNew")
+    }
+
+    private fun resolvePluginToken(token: String, pluginFiles: List<String>): String {
+        // Token berupa path (mengandung / atau \) dibiarkan utuh.
+        if (token.contains('/') || token.contains('\\')) return token
+        // (1) cocok persis.
+        if (pluginFiles.contains(token)) return token
+        // (2) cocok tanpa peduli besar-kecil huruf.
+        val ciMatches = pluginFiles.filter { it.equals(token, ignoreCase = true) }
+        if (ciMatches.size == 1) return ciMatches[0]
+        if (ciMatches.size > 1) {
+            appendLog("[PocketSamp] Peringatan: plugin '$token' ambigu (cocok dengan ${ciMatches.joinToString(", ")}), dibiarkan.")
+            return token
+        }
+        // (3) tambah ".so" lalu cocok persis.
+        val withSo = "$token.so"
+        if (pluginFiles.contains(withSo)) return withSo
+        // (4) tambah ".so" lalu cocok tanpa peduli huruf.
+        val ciSoMatches = pluginFiles.filter { it.equals(withSo, ignoreCase = true) }
+        if (ciSoMatches.size == 1) return ciSoMatches[0]
+        if (ciSoMatches.size > 1) {
+            appendLog("[PocketSamp] Peringatan: plugin '$token' ambigu (cocok dengan ${ciSoMatches.joinToString(", ")}), dibiarkan.")
+            return token
+        }
+        // (5) tidak ada yang cocok — biarkan, server yang akan melaporkan.
+        return token
     }
 
     private suspend fun sendRconInternal(command: String) {
