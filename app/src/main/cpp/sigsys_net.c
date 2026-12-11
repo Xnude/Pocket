@@ -9,12 +9,23 @@
  * syscall itu dijawab -ENOSYS (dia punya jalur fallback).
  *
  * Library ini di-load ke dalam proses QEMU via LD_PRELOAD (sisi host, bukan
- * -E LD_PRELOAD milik guest). Constructor memasang handler SIGSYS yang
- * mengubah trap seccomp menjadi return -ENOSYS. Library ini juga
- * meng-interpose sigaction()/signal() supaya signal_init() milik qemu tidak
- * diam-diam mengganti handler SIGSYS kami: untuk SIGSYS kami tetap pakai
- * handler kami (dan meneruskan SIGSYS non-seccomp ke handler qemu), sinyal
- * lain diteruskan ke sigaction() asli.
+ * -E LD_PRELOAD milik guest). Constructor memasang DUA lapis pertahanan:
+ *
+ *  1. Filter seccomp (utama): via prctl(PR_SET_SECCOMP) dipasang filter
+ *     tambahan yang mengembalikan -ENOSYS untuk syscall yang diblokir
+ *     Android (set_robust_list, get_robust_list, rseq, statx, clone3,
+ *     faccessat2, openat2). Filter dievaluasi dari yang terbaru, jadi
+ *     filter ini berjalan SEBELUM filter bawaan Android yang akan
+ *     membunuh proses — syscall dijawab ENOSYS dan glibc memakai
+ *     fallback-nya. Ini bekerja tanpa peduli signal handler qemu.
+ *
+ *  2. Handler SIGSYS (cadangan): mengubah trap seccomp menjadi return
+ *     -ENOSYS. Library ini juga meng-interpose sigaction()/signal()
+ *     supaya signal_init() milik qemu tidak diam-diam mengganti handler
+ *     SIGSYS kami.
+ *
+ * Constructor juga menulis satu baris ke stderr supaya kelihatan di log
+ * apakah library ini benar-benar ter-load di proses qemu.
  *
  * Hanya arm64 yang diimplementasikan penuh (qemu-i386 di app ini hanya
  * untuk arm64). Untuk ABI lain constructor tidak melakukan apa-apa.
@@ -27,9 +38,38 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 
 #if defined(__aarch64__)
 #include <sys/ucontext.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#endif
+
+/* Nomor syscall arm64 (dipakai kalau macro SYS_ tidak tersedia). */
+#ifndef SYS_set_robust_list
+#define SYS_set_robust_list 99
+#endif
+#ifndef SYS_get_robust_list
+#define SYS_get_robust_list 100
+#endif
+#ifndef SYS_rseq
+#define SYS_rseq 293
+#endif
+#ifndef SYS_statx
+#define SYS_statx 291
+#endif
+#ifndef SYS_clone3
+#define SYS_clone3 435
+#endif
+#ifndef SYS_faccessat2
+#define SYS_faccessat2 439
+#endif
+#ifndef SYS_openat2
+#define SYS_openat2 437
 #endif
 
 typedef int (*real_sigaction_fn)(int, const struct sigaction *,
@@ -40,6 +80,13 @@ static real_sigaction_fn g_real_sigaction;
 static struct sigaction g_qemu_sigsys_act;
 static int g_have_qemu_sigsys_act;
 
+static void log_line(const char *msg) {
+    size_t len = strlen(msg);
+    /* write() aman dipakai di constructor / signal handler. */
+    ssize_t ignored = write(STDERR_FILENO, msg, len);
+    (void)ignored;
+}
+
 static real_sigaction_fn real_sigaction(void) {
     if (g_real_sigaction == NULL) {
         g_real_sigaction =
@@ -47,6 +94,54 @@ static real_sigaction_fn real_sigaction(void) {
     }
     return g_real_sigaction;
 }
+
+#if defined(__aarch64__)
+/*
+ * Pasang filter seccomp yang menjawab -ENOSYS untuk syscall yang diblokir
+ * Android, supaya tidak sampai ke filter bawaan yang membunuh proses.
+ * Return 0 kalau berhasil, -1 kalau gagal (errno disetel).
+ */
+static int install_seccomp_filter(void) {
+    /* Satu entri per syscall: kalau nr cocok, return ENOSYS. */
+#define SECOMP_DENY(nr)                                                     \
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (nr), 0, 1),                        \
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (ENOSYS & 0xffff))
+
+    static struct sock_filter filter[] = {
+        /* Hanya proses syscall arm64; yang lain biarkan lewat. */
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+                 offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        /* Nomor syscall. */
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+                 offsetof(struct seccomp_data, nr)),
+        SECOMP_DENY(SYS_set_robust_list),
+        SECOMP_DENY(SYS_get_robust_list),
+        SECOMP_DENY(SYS_rseq),
+        SECOMP_DENY(SYS_statx),
+        SECOMP_DENY(SYS_clone3),
+        SECOMP_DENY(SYS_faccessat2),
+        SECOMP_DENY(SYS_openat2),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+#undef SECOMP_DENY
+
+    struct sock_fprog prog;
+    memset(&prog, 0, sizeof(prog));
+    prog.len = (unsigned short)(sizeof(filter) / sizeof(filter[0]));
+    prog.filter = filter;
+
+    /* Wajib sebelum memasang filter tanpa CAP_SYS_ADMIN. */
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        return -1;
+    }
+    if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0) {
+        return -1;
+    }
+    return 0;
+}
+#endif /* __aarch64__ */
 
 /* Handler SIGSYS: ubah trap seccomp jadi -ENOSYS. */
 static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
@@ -153,6 +248,13 @@ sighandler_fn signal(int signum, sighandler_fn handler) {
 
 __attribute__((constructor)) static void sigsysnet_init(void) {
 #if defined(__aarch64__)
+    if (install_seccomp_filter() == 0) {
+        log_line("sigsysnet: filter seccomp terpasang "
+                 "(set_robust_list/rseq/statx/clone3 -> ENOSYS)\n");
+    } else {
+        log_line("sigsysnet: GAGAL pasang filter seccomp, "
+                 "lanjut hanya dengan handler SIGSYS\n");
+    }
     install_sigsys_handler();
 #endif
 }
