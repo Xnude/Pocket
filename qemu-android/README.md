@@ -78,6 +78,10 @@ gagal):
   host_termios` membuat `struct host_termios` incomplete.
   Didefinisikan langsung di `linux-user/syscall.c` (layout
   standar Linux) di bawah `#ifdef __ANDROID__`.
+- **Fungsi lain yang tidak ada di Bionic** (`futimesat`,
+  `vhangup`, `setdomainname`): di-stub `static` yang
+  mengembalikan `-1` + `errno = ENOSYS` (guest tidak
+  memakainya).
 
 Kedua patch hanya aktif saat `__ANDROID__` terdefinisi (NDK clang),
 jadi build Linux biasa tidak berubah.

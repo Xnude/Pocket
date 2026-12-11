@@ -61,7 +61,7 @@
  
 --- a/linux-user/syscall.c
 +++ b/linux-user/syscall.c
-@@ -93,6 +93,61 @@
+@@ -93,6 +93,82 @@
  #define ltchars host_ltchars /* same as target */
  
  #include <linux/termios.h>
@@ -119,11 +119,32 @@
 +    errno = ENOSYS;
 +    return -1;
 +}
++
++/* Bionic also lacks futimesat/vhangup/setdomainname; the guest does
++ * not use them. */
++static int futimesat(int dirfd, const char *pathname,
++                     const struct timeval *times)
++{
++    (void)dirfd; (void)pathname; (void)times;
++    errno = ENOSYS;
++    return -1;
++}
++static int vhangup(void)
++{
++    errno = ENOSYS;
++    return -1;
++}
++static int setdomainname(const char *name, size_t len)
++{
++    (void)name; (void)len;
++    errno = ENOSYS;
++    return -1;
++}
 +#endif
  #include <linux/unistd.h>
  #include <linux/cdrom.h>
  #include <linux/hdreg.h>
-@@ -1247,7 +1302,7 @@
+@@ -1247,7 +1323,7 @@
  }
  #endif
  
@@ -132,7 +153,7 @@
  #include <mqueue.h>
  
  static inline abi_long copy_from_user_mq_attr(struct mq_attr *attr,
-@@ -3859,12 +3914,14 @@
+@@ -3859,12 +3935,14 @@
      return 0;
  }
  
@@ -147,7 +168,7 @@
  
  union target_semun {
  	int val;
-@@ -12917,7 +12974,7 @@
+@@ -12917,7 +12995,7 @@
  #endif
  #endif
  
