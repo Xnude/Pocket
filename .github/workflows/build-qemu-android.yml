@@ -84,14 +84,20 @@ jobs:
           cpu = 'aarch64'
           endian = 'little'
           [properties]
-          sys_root = '${NDK_SYSROOT}'
+          # JANGAN set sys_root di sini: meson akan menjadikannya
+          # PKG_CONFIG_SYSROOT_DIR dan pkg-config akan menulis ulang
+          # -I/-L absolut dari file .pc di $PREFIX menjadi
+          # $NDK_SYSROOT/opt/qemu-deps/... (path salah) — itulah yang
+          # membuat meson gagal menemukan iconv padahal iconv.pc ada.
+          # --sysroot sudah diberikan lewat c_args/c_link_args di bawah,
+          # jadi compiler tetap memakai sysroot NDK.
           pkg_config_libdir = '${PREFIX}/lib/pkgconfig:${PREFIX}/share/pkgconfig:${PREFIX}/lib/aarch64-linux-android/pkgconfig'
           needs_exe_wrapper = true
           [built-in options]
           c_args = ['--sysroot=${NDK_SYSROOT}']
-          c_link_args = ['--sysroot=${NDK_SYSROOT}']
+          c_link_args = ['--sysroot=${NDK_SYSROOT}', '-L${PREFIX}/lib']
           cpp_args = ['--sysroot=${NDK_SYSROOT}']
-          cpp_link_args = ['--sysroot=${NDK_SYSROOT}']
+          cpp_link_args = ['--sysroot=${NDK_SYSROOT}', '-L${PREFIX}/lib']
           EOF
           cat "$WORKDIR/android-aarch64.ini"
           export PATH="$NDK_BIN:$PATH"
