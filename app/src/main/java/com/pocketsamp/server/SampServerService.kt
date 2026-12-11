@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.Process as AndroidOsProcess
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
@@ -665,7 +666,20 @@ class SampServerService : Service() {
         updateSnapshot(snapshot.copy(status = ServiceStatus.STOPPING))
         appendLog("[PocketSamp] Menghentikan server...")
 
-        if (activeRconPassword.isNotBlank()) {
+        // Langkah 1 — "exit" lewat stdin. qemu-user tidak memproksi stdin,
+        // guest mewarisi fd 0 host yang sama, jadi tulis ke outputStream
+        // (stdin proses qemu) sampai ke console guest samp03svr. Konsol
+        // SA-MP di Linux biasanya membaca stdin; kalau tidak merespons,
+        // langkah RCON/SIGTERM/SIGKILL di bawah tetap berjalan.
+        try {
+            process.outputStream.write("exit\n".toByteArray(StandardCharsets.UTF_8))
+            process.outputStream.flush()
+            waitForExit(process, 2000L)
+        } catch (e: Exception) {
+            appendLog("[PocketSamp] stdin 'exit' gagal (${e.message}), lanjut RCON.")
+        }
+
+        if (process.isAlive && activeRconPassword.isNotBlank()) {
             RconClient.sendCommand(snapshot.port, activeRconPassword, "exit")
             waitForExit(process, AppConstants.STOP_GRACE_TIMEOUT_MS)
         }
@@ -675,10 +689,50 @@ class SampServerService : Service() {
             waitForExit(process, 1200L)
         }
         if (process.isAlive) {
-            process.destroyForcibly()
+            // SIGKILL via Os.kill supaya kegagalan pengiriman sinyal ketahuan
+            // (Java Process.destroyForcibly() mengabaikan error kill() secara
+            // diam-diam). SIGKILL tidak bisa ditangkap/diblokir userspace;
+            // kalau Os.kill melempar EPERM/ESRCH, masalahnya izin/PID.
+            val pid = ProcessUtils.extractPid(process)
+            var sigkillSent = false
+            if (pid > 0) {
+                try {
+                    Os.kill(pid, OsConstants.SIGKILL)
+                    sigkillSent = true
+                } catch (e: ErrnoException) {
+                    appendLog("[PocketSamp] Os.kill SIGKILL gagal: errno=${e.errno} (${e.message})")
+                } catch (e: Exception) {
+                    appendLog("[PocketSamp] Os.kill SIGKILL gagal: ${e.message}")
+                }
+            }
+            if (!sigkillSent) {
+                process.destroyForcibly()
+            }
             // Tunggu proses benar-benar mati setelah SIGKILL, jangan
             // sekadar memanggil destroyForcibly() lalu pergi.
             waitForExit(process, 5000L)
+        }
+        if (process.isAlive) {
+            // Fallback: kill -9 lewat shell (toybox). Pada dasarnya sama
+            // dengan destroyForcibly(), tapi melewati kemungkinan quirk Java
+            // Process dan memberi exit code yang bisa dibaca. Kalau ini pun
+            // gagal membunuh, masalahnya di kernel/izin (mis. D-state).
+            val pid = ProcessUtils.extractPid(process)
+            if (pid > 0) {
+                try {
+                    val killer = Runtime.getRuntime().exec(arrayOf("kill", "-9", pid.toString()))
+                    val killerDeadline = System.currentTimeMillis() + 3000L
+                    while (killer.isAlive && System.currentTimeMillis() < killerDeadline) {
+                        delay(100L)
+                    }
+                    val killerCode = if (!killer.isAlive) killer.exitValue() else -1
+                    if (killer.isAlive) runCatching { killer.destroyForcibly() }
+                    appendLog("[PocketSamp] kill -9 $pid selesai, exit=$killerCode")
+                } catch (e: Exception) {
+                    appendLog("[PocketSamp] kill -9 gagal: ${e.message}")
+                }
+                waitForExit(process, 3000L)
+            }
         }
 
         if (!process.isAlive) {
@@ -693,6 +747,16 @@ class SampServerService : Service() {
             appendLog("[PocketSamp] Server berhenti.")
             stopSelfCleanly()
         } else {
+            // SIGKILL + kill -9 pun tidak membunuh proses. Baca diagnostik
+            // dari /proc supaya ketahuan penyebabnya (D-state vs izin):
+            // State D = uninterruptible sleep (kernel, tidak bisa dibunuh
+            // sinyal apa pun); Uid harus sama dengan UID aplikasi.
+            val diagPid = ProcessUtils.extractPid(process)
+            if (diagPid > 0) {
+                logStopDiagnostics(diagPid)
+            } else {
+                appendLog("[PocketSamp] Diagnostik /proc tidak bisa dibaca: PID tidak diketahui")
+            }
             // SIGKILL pun tidak membunuh proses — kemungkinan besar D-state
             // (uninterruptible sleep). Jangan loop/spam, jangan biarkan
             // status nyangkut di STOPPING: keluar ke ERROR dengan pesan jelas.
@@ -704,6 +768,44 @@ class SampServerService : Service() {
                     errorDetail = msg
                 )
             )
+        }
+    }
+
+    /**
+     * Diagnostik stop dari /proc (tanpa Termux/adb): State proses (D =
+     * uninterruptible sleep, S/R = hidup normal, Z = zombie, T = stopped),
+     * Uid pemilik proses, dan state tiap thread. Satu baris log ringkas.
+     */
+    private fun logStopDiagnostics(pid: Int) {
+        try {
+            var state = "?"
+            var uid = "?"
+            val statusFile = File("/proc/$pid/status")
+            if (statusFile.isFile) {
+                for (line in statusFile.readLines()) {
+                    when {
+                        line.startsWith("State:") -> state = line.substringAfter("State:")
+                            .trim().split(" ").firstOrNull().orEmpty()
+                        line.startsWith("Uid:") -> uid = line.substringAfter("Uid:")
+                            .trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+                    }
+                }
+            }
+            val threads = StringBuilder()
+            File("/proc/$pid/task").listFiles()?.forEach { taskDir ->
+                try {
+                    // Format stat: pid (comm) state ... — comm bisa berisi
+                    // spasi/kurung, jadi potong setelah ") " terakhir.
+                    val stat = File(taskDir, "stat").readText().trim()
+                    val tstate = stat.substringAfterLast(") ").split(" ").firstOrNull().orEmpty()
+                    if (threads.isNotEmpty()) threads.append(",")
+                    threads.append("${taskDir.name}:$tstate")
+                } catch (_: Exception) {
+                }
+            }
+            appendLog("[PocketSamp] Diagnostik stop: PID $pid State=$state Uid=$uid threads=$threads")
+        } catch (e: Exception) {
+            appendLog("[PocketSamp] Diagnostik /proc tidak bisa dibaca: ${e.message}")
         }
     }
 
@@ -765,7 +867,15 @@ class SampServerService : Service() {
             }
             val value = trimmed.substring(sep + 1).trim()
             val tokens = value.split(Regex("\\s+")).filter { it.isNotEmpty() }
-            val joined = tokens.map { resolvePluginToken(it, pluginFiles) }.joinToString(" ")
+            // Token 'plugins' duplikat (mis. "plugins plugins PawnPlus.so")
+            // bukan nama plugin — samp03svr akan mencoba me-load file
+            // "plugins/plugins" dan gagal. Lewati + beri peringatan.
+            val hasKeywordToken = tokens.any { it.equals("plugins", ignoreCase = true) }
+            if (hasKeywordToken) {
+                appendLog("[PocketSamp] Peringatan: token 'plugins' duplikat diabaikan.")
+            }
+            val keptTokens = tokens.filterNot { it.equals("plugins", ignoreCase = true) }
+            val joined = keptTokens.map { resolvePluginToken(it, pluginFiles) }.joinToString(" ")
             if (joined != value) {
                 changed = true
                 if (logOld.isEmpty()) {
