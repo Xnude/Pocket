@@ -23,6 +23,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.pocketsamp.MainActivity
 import com.pocketsamp.R
+import com.pocketsamp.config.ConfigSource
 import com.pocketsamp.config.ServerCfgRepository
 import com.pocketsamp.core.AppConstants
 import com.pocketsamp.core.ProcessUtils
@@ -38,6 +39,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.File
@@ -240,17 +243,33 @@ class SampServerService : Service() {
             return@withLock
         }
 
-        // Normalisasi baris plugins di server.cfg (nama file .so persis +
-        // huruf besar/kecil) supaya samp03svr bisa menemukan pluginnya.
-        normalizePluginsLine(serverDir)
-
-        val cfg = ServerCfgRepository().load(folderPath).getOrNull()
+        // Normalisasi daftar plugin — sumbernya tergantung server yang dipakai:
+        // - samp03svr (server.cfg): normalisasi baris plugins di server.cfg
+        //   (nama file .so persis + huruf besar/kecil) supaya samp03svr bisa
+        //   menemukan pluginnya.
+        // - open.mp (config.json): komponen LegacyConfig TIDAK membaca baris
+        //   plugins di server.cfg (terbukti dari strings LegacyConfig.so —
+        //   tidak ada kunci "plugins" di kamusnya), plugin open.mp hanya dari
+        //   pawn.legacy_plugins di config.json. Jadi normalisasi server.cfg
+        //   DILEWATI untuk open.mp, dan yang dinormalisasi adalah daftar
+        //   legacy_plugins di config.json (nama ditulis TANPA .so, sesuai
+        //   dokumen resmi open.mp).
+        val cfgFirst = ServerCfgRepository().load(folderPath).getOrNull()
+        val pluginsChanged = if (cfgFirst?.source == ConfigSource.CONFIG_JSON) {
+            normalizeLegacyPluginsJson(serverDir)
+        } else {
+            normalizePluginsLine(serverDir)
+        }
+        val cfg = if (pluginsChanged) ServerCfgRepository().load(folderPath).getOrNull() else cfgFirst
         val port = cfg?.port?.toIntOrNull()?.takeIf { it in 1..65535 }
             ?: AppConstants.DEFAULT_SAMP_PORT
         activeRconPassword = cfg?.rconPassword.orEmpty()
         activeFolderPath = folderPath
 
-        val logFile = File(serverDir, AppConstants.SAMP_SERVER_LOG_FILE)
+        // File log server: samp03svr menulis server_log.txt, open.mp menulis
+        // log.txt (kunci logging.file di config.json, default "log.txt").
+        // Kalau file log salah, konsol Pocket tidak menampilkan log server.
+        val logFile = File(serverDir, cfg?.logFileName ?: AppConstants.SAMP_SERVER_LOG_FILE)
         val initialLogOffset = if (logFile.isFile) logFile.length() else 0L
 
         val memoryProfiles = buildQemuMemoryProfiles()
@@ -829,21 +848,21 @@ class SampServerService : Service() {
      * Backup server.cfg.bak hanya dibuat sekali saat pertama ada perubahan.
      * Idempotent: kalau sudah benar, file tidak diubah.
      */
-    private fun normalizePluginsLine(serverDir: File) {
+    private fun normalizePluginsLine(serverDir: File): Boolean {
         val cfgFile = File(serverDir, AppConstants.SAMP_CFG_FILE)
-        if (!cfgFile.isFile) return
+        if (!cfgFile.isFile) return false
         val pluginsDir = File(serverDir, "plugins")
-        if (!pluginsDir.isDirectory) return
+        if (!pluginsDir.isDirectory) return false
         val pluginFiles = pluginsDir.listFiles()
             ?.filter { it.isFile }
             ?.map { it.name }
             .orEmpty()
-        if (pluginFiles.isEmpty()) return
+        if (pluginFiles.isEmpty()) return false
 
         val lines = try {
             cfgFile.readLines(Charsets.UTF_8)
         } catch (_: Exception) {
-            return
+            return false
         }
         var changed = false
         var logOld = ""
@@ -887,7 +906,7 @@ class SampServerService : Service() {
                 newLines.add(line)
             }
         }
-        if (!changed) return
+        if (!changed) return false
         // Backup sekali saja (jangan timpa backup yang sudah ada).
         val backupFile = File(serverDir, AppConstants.SAMP_CFG_FILE + ".bak")
         if (!backupFile.isFile) {
@@ -896,9 +915,87 @@ class SampServerService : Service() {
         try {
             cfgFile.writeText(newLines.joinToString("\n") + "\n", Charsets.UTF_8)
         } catch (_: Exception) {
-            return
+            return false
         }
         appendLog("[PocketSamp] plugins di server.cfg dinormalisasi: $logOld -> $logNew")
+        return true
+    }
+
+    /**
+     * Normalisasi daftar pawn.legacy_plugins di config.json (open.mp).
+     * Logika pencocokan sama seperti server.cfg (cocok persis, lalu
+     * case-insensitive, lalu tambah ".so"), tapi yang DITULIS adalah nama
+     * TANPA .so — dokumen resmi open.mp menulis legacy_plugins tanpa
+     * ekstensi ("mysql", "streamer", "PawnPlus"), omp-server yang
+     * menambahkan ekstensi platform sendiri. Token 'plugins' duplikat
+     * juga di-skip. Backup config.json.bak sekali saja, idempotent.
+     * Mengembalikan true kalau file diubah.
+     */
+    private fun normalizeLegacyPluginsJson(serverDir: File): Boolean {
+        val jsonFile = File(serverDir, AppConstants.OMP_CFG_FILE)
+        if (!jsonFile.isFile) return false
+        val pluginsDir = File(serverDir, "plugins")
+        if (!pluginsDir.isDirectory) return false
+        val pluginFiles = pluginsDir.listFiles()
+            ?.filter { it.isFile }
+            ?.map { it.name }
+            .orEmpty()
+        if (pluginFiles.isEmpty()) return false
+
+        val raw = try {
+            jsonFile.readText(Charsets.UTF_8)
+        } catch (_: Exception) {
+            return false
+        }
+        val root = try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            return false
+        }
+        val pawn = root.optJSONObject("pawn") ?: return false
+        val legacy = pawn.optJSONArray("legacy_plugins") ?: return false
+        val tokens = mutableListOf<String>()
+        for (i in 0 until legacy.length()) {
+            val s = legacy.optString(i, "").trim()
+            if (s.isNotEmpty()) tokens.add(s)
+        }
+        if (tokens.isEmpty()) return false
+
+        val hasKeywordToken = tokens.any { it.equals("plugins", ignoreCase = true) }
+        if (hasKeywordToken) {
+            appendLog("[PocketSamp] Peringatan: token 'plugins' duplikat diabaikan.")
+        }
+        val keptTokens = tokens.filterNot { it.equals("plugins", ignoreCase = true) }
+        val resolved = keptTokens.map { token ->
+            if (token.contains('/') || token.contains('\\')) {
+                token
+            } else {
+                val fileName = resolvePluginToken(token, pluginFiles)
+                // Tulis nama TANPA .so (dok resmi open.mp).
+                if (fileName.endsWith(".so", ignoreCase = true)) fileName.dropLast(3) else fileName
+            }
+        }
+        val oldJoined = tokens.joinToString(" ")
+        val newJoined = resolved.joinToString(" ")
+        if (newJoined == oldJoined) return false
+
+        val newLegacy = JSONArray()
+        resolved.forEach { newLegacy.put(it) }
+        pawn.put("legacy_plugins", newLegacy)
+        // Backup sekali saja (jangan timpa backup yang sudah ada).
+        val backupFile = File(serverDir, AppConstants.OMP_CFG_FILE + ".bak")
+        if (!backupFile.isFile) {
+            runCatching { jsonFile.copyTo(backupFile, overwrite = false) }
+        }
+        try {
+            // JSONObject tidak mempertahankan urutan kunci — isi (nilai)
+            // tetap sama, hanya urutan/format yang berubah.
+            jsonFile.writeText(root.toString(2) + "\n", Charsets.UTF_8)
+        } catch (_: Exception) {
+            return false
+        }
+        appendLog("[PocketSamp] legacy_plugins di config.json dinormalisasi: $oldJoined -> $newJoined")
+        return true
     }
 
     private fun resolvePluginToken(token: String, pluginFiles: List<String>): String {
@@ -939,7 +1036,7 @@ class SampServerService : Service() {
         }
         val password = latestCfg?.rconPassword?.ifBlank { activeRconPassword } ?: activeRconPassword
         if (password.isBlank()) {
-            appendLog("[PocketSamp] rcon_password belum diatur di server.cfg.")
+            appendLog("[PocketSamp] rcon_password belum diatur.")
             return
         }
         activeRconPassword = password

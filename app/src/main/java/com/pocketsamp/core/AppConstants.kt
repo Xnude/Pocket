@@ -36,6 +36,10 @@ object AppConstants {
     const val DEFAULT_SAMP_EXECUTABLE = "samp03svr"
     const val SAMP_SERVER_LOG_FILE = "server_log.txt"
     const val SAMP_CFG_FILE = "server.cfg"
+    // open.mp (omp-server): konfigurasinya config.json, bukan server.cfg.
+    // File log default open.mp adalah log.txt (kunci logging.file di config.json).
+    const val OMP_CFG_FILE = "config.json"
+    const val OMP_DEFAULT_LOG_FILE = "log.txt"
     const val DEFAULT_SAMP_PORT = 7777
     const val QEMU_RESERVED_VA = "768M"
     const val QEMU_RESERVE_512M = "512M"

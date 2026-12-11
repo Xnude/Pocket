@@ -86,7 +86,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, feedbackMessage = null) }
             val result = if (state.isRawMode) {
-                serverCfgRepository.saveRaw(profile.folderPath, state.cfgData.rawContent)
+                serverCfgRepository.saveRaw(profile.folderPath, state.cfgData.rawContent, state.cfgData.source)
             } else {
                 serverCfgRepository.saveStructured(profile.folderPath, state.cfgData)
             }
