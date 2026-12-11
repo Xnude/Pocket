@@ -77,6 +77,13 @@ android {
       useLegacyPackaging = true
     }
   }
+
+  // libsigsysnet.so (SIGSYS net untuk qemu-i386) dibangun dari C++ di bawah.
+  externalNativeBuild {
+    cmake {
+      path = file("src/main/cpp/CMakeLists.txt")
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

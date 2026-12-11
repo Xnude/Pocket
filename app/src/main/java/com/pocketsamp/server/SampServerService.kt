@@ -352,6 +352,17 @@ class SampServerService : Service() {
             val pb = ProcessBuilder(command)
                 .directory(serverDir)
                 .redirectErrorStream(true)
+            // SIGSYS net (host): preload helper ke proses qemu supaya trap
+            // seccomp (guest glibc -> set_robust_list/rseq) dijawab -ENOSYS
+            // dan tidak membunuh qemu dengan SIGSYS (exit 159). Ini env
+            // host, terpisah dari -E LD_PRELOAD milik guest di atas.
+            val sigsysNet = paths.sigsysNetLibrary
+            if (sigsysNet.isFile) {
+                pb.environment()["LD_PRELOAD"] = sigsysNet.absolutePath
+                appendLog("[PocketSamp] SIGSYS net aktif (${sigsysNet.name}).")
+            } else {
+                appendLog("[PocketSamp] libsigsysnet.so tidak ditemukan, lanjut tanpa SIGSYS net.")
+            }
             if (lowPriority) {
                 AndroidOsProcess.setThreadPriority(AndroidOsProcess.THREAD_PRIORITY_BACKGROUND)
             }
@@ -449,15 +460,25 @@ class SampServerService : Service() {
             stdoutJob.join()
 
             val nextIndex = profileIndex + 1
-            if (!stopRequested.get() &&
+            val uptimeMs = System.currentTimeMillis() - startEpochMs
+            val diedAtStartup = uptimeMs < AppConstants.QEMU_STARTUP_RETRY_WINDOW_MS
+            // Exit 159 = 128 + SIGSYS (31): seccomp Android membunuh qemu saat
+            // guest glibc memanggil set_robust_list/rseq di awal start. Ini
+            // bukan salah server.cfg/plugin — retry profil memori berikutnya.
+            val sigsysAtStartup = diedAtStartup && exitCode == 159
+            val shouldRetry = !stopRequested.get() &&
                 exitCode != 0 &&
-                sawGuestBaseError.get() &&
-                nextIndex < memoryProfiles.size
-            ) {
+                nextIndex < memoryProfiles.size &&
+                (sawGuestBaseError.get() || sigsysAtStartup)
+            if (shouldRetry) {
                 val nextProfile = memoryProfiles[nextIndex]
+                val reason = if (sawGuestBaseError.get()) {
+                    "Mode memori ${memoryProfile.describeArgs()} ditolak kernel"
+                } else {
+                    "Proses mati SIGSYS (kode 159, kemungkinan seccomp Android) setelah ${uptimeMs}ms"
+                }
                 appendLog(
-                    "[PocketSamp] Mode memori ${memoryProfile.describeArgs()} ditolak kernel, " +
-                        "mencoba ${nextProfile.describeArgs()}..."
+                    "[PocketSamp] $reason, mencoba ${nextProfile.describeArgs()}..."
                 )
                 lifecycleMutex.withLock {
                     if (!stopRequested.get() && activeProcess == null) {

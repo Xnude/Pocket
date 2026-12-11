@@ -33,7 +33,8 @@ data class RuntimePaths(
     val mariadbDumpBinary: File,
     val sysrootDir: File,
     val shimLibrary: File,
-    val mariadbAssetsDir: File
+    val mariadbAssetsDir: File,
+    val sigsysNetLibrary: File
 )
 
 class RuntimeInstaller(private val context: Context) {
@@ -54,7 +55,8 @@ class RuntimeInstaller(private val context: Context) {
             mariadbDumpBinary = File(nativeDir, AppConstants.LIB_MARIADB_DUMP),
             sysrootDir = sysrootDir,
             shimLibrary = File(sysrootDir, "lib/${AppConstants.LIB_ANDROID_SHIM}"),
-            mariadbAssetsDir = mariadbAssetsDir
+            mariadbAssetsDir = mariadbAssetsDir,
+            sigsysNetLibrary = File(nativeDir, AppConstants.LIB_SIGSYS_NET)
         )
     }
 

@@ -23,6 +23,10 @@ object AppConstants {
     const val LIB_MARIADB_CLI = "libmariadb_cli.so"
     const val LIB_MARIADB_DUMP = "libmariadb_dump.so"
     const val LIB_ANDROID_SHIM = "libandroid_shim.so"
+    const val LIB_SIGSYS_NET = "libsigsysnet.so"
+    // Jendela "mati saat start": kalau proses qemu mati dalam waktu ini dengan
+    // kode keluar tak terduga (mis. 159/SIGSYS), retry profil memori berikutnya.
+    const val QEMU_STARTUP_RETRY_WINDOW_MS = 10_000L
 
     const val DEFAULT_SAMP_EXECUTABLE = "samp03svr"
     const val SAMP_SERVER_LOG_FILE = "server_log.txt"
