@@ -7,10 +7,12 @@ object AppConstants {
     const val KEY_MARIADB_BUFFER_POOL_MB = "mariadb_buffer_pool_mb"
     const val KEY_NORMALIZE_MYSQL8_IMPORT = "normalize_mysql8_import"
 
+    // v3: sysroot ditambah libatomic.so.1 (+ libatomic.so.1.2.0) untuk
+    // omp-server open.mp (butuh libatomic.so.1, tidak ada di sysroot v2).
     // v2: sysroot ditambah log-core.so, log-core2.so, libmariadb.so.3 dan
     // libmysqlclient.so.18 (dependensi plugin mysql.so + discord-connector.so).
     // Naikkan versi supaya instalasi lama mengekstrak ulang sysroot.
-    const val RUNTIME_VERSION = 2
+    const val RUNTIME_VERSION = 3
     const val RUNTIME_DIR = "runtime"
     const val EXEC_CACHE_DIR = "exec_cache"
     const val SYSROOT_ARCHIVE_ASSET = "sysroot-i386.tar.xz"
