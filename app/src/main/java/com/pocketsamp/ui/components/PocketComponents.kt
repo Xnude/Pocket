@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.pocketsamp.R
+import com.pocketsamp.config.ServerKind
 import com.pocketsamp.server.ServiceStatus
 import com.pocketsamp.ui.theme.PocketSampColors
 import com.pocketsamp.ui.theme.PocketSampDimens
@@ -335,6 +336,38 @@ fun ServiceStatusBadge(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+@Composable
+fun ServerKindBadge(
+    kind: ServerKind,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    // Label jenis server yang terdeteksi (dinamis, bukan statis):
+    // "SA-MP" untuk samp03svr, "OMP" untuk omp-server.
+    val tint = when (kind) {
+        ServerKind.OPEN_MP -> PocketSampColors.AccentBlue
+        ServerKind.SAMP -> PocketSampColors.StatusNeutral
+    }
+    Surface(
+        shape = RoundedCornerShape(PocketSampRadii.Pill),
+        color = tint.copy(alpha = 0.14f),
+        border = BorderStroke(PocketSampDimens.BorderWidth, tint.copy(alpha = 0.42f)),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = PocketSampColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(
+                horizontal = PocketSampDimens.Space12,
+                vertical = PocketSampDimens.Space4
+            )
+        )
     }
 }
 

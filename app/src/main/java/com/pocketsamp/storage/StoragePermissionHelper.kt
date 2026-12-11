@@ -17,6 +17,7 @@ data class FolderEntry(
     val name: String,
     val path: String,
     val hasServerCfg: Boolean,
+    val hasOmpConfig: Boolean = false,
     val hasSampBinary: Boolean
 )
 
@@ -105,12 +106,14 @@ object StoragePermissionHelper {
             .sortedBy { it.name.lowercase() }
             .map { folder ->
                 val cfgExists = File(folder, AppConstants.SAMP_CFG_FILE).isFile
+                val ompCfgExists = File(folder, AppConstants.OMP_CFG_FILE).isFile
                 val binExists = File(folder, AppConstants.DEFAULT_SAMP_EXECUTABLE).isFile ||
                     File(folder, "omp-server").isFile
                 FolderEntry(
                     name = folder.name,
                     path = folder.absolutePath,
                     hasServerCfg = cfgExists,
+                    hasOmpConfig = ompCfgExists,
                     hasSampBinary = binExists
                 )
             }

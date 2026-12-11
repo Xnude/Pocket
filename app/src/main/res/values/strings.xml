@@ -60,6 +60,7 @@
     <string name="folder_picker_use_current">Gunakan Folder Ini</string>
     <string name="folder_picker_empty">Folder kosong</string>
     <string name="folder_picker_samp_badge">server.cfg</string>
+    <string name="folder_picker_omp_badge">config.json</string>
 
     <!-- Kontrol & Status Server -->
     <string name="server_status_stopped">Berhenti</string>
@@ -67,6 +68,8 @@
     <string name="server_status_running">Berjalan</string>
     <string name="server_status_stopping">Menghentikan</string>
     <string name="server_status_error">Gagal</string>
+    <string name="server_kind_samp">SA-MP</string>
+    <string name="server_kind_omp">OMP</string>
     <string name="server_start">Mulai Server</string>
     <string name="server_stop">Hentikan Server</string>
     <string name="server_address_local">Lokal: %1$s</string>

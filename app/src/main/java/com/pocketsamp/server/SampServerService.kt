@@ -23,8 +23,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.pocketsamp.MainActivity
 import com.pocketsamp.R
-import com.pocketsamp.config.ConfigSource
 import com.pocketsamp.config.ServerCfgRepository
+import com.pocketsamp.config.ServerKind
+import com.pocketsamp.config.detectServerKind
 import com.pocketsamp.core.AppConstants
 import com.pocketsamp.core.ProcessUtils
 import com.pocketsamp.runtime.RuntimeInstaller
@@ -69,6 +70,9 @@ class SampServerService : Service() {
 
     @Volatile
     private var activeRconPassword: String = ""
+
+    @Volatile
+    private var activeServerKind: ServerKind = ServerKind.SAMP
 
     private val stopRequested = AtomicBoolean(false)
     private var monitorJobs: List<Job> = emptyList()
@@ -157,10 +161,15 @@ class SampServerService : Service() {
         }
 
         stopRequested.set(false)
+        // Deteksi jenis server (generik, bukan Mave-spesifik): nama executable
+        // di profil adalah sinyal utama, file konfigurasi adalah pendukung.
+        val serverKind = detectServerKind(executableName, folderPath)
+        activeServerKind = serverKind
         updateSnapshot(
             ServerRuntimeSnapshot(
                 status = ServiceStatus.STARTING,
-                profileName = profileName
+                profileName = profileName,
+                serverKind = serverKind
             )
         )
 
@@ -243,24 +252,24 @@ class SampServerService : Service() {
             return@withLock
         }
 
-        // Normalisasi daftar plugin — sumbernya tergantung server yang dipakai:
-        // - samp03svr (server.cfg): normalisasi baris plugins di server.cfg
-        //   (nama file .so persis + huruf besar/kecil) supaya samp03svr bisa
-        //   menemukan pluginnya.
-        // - open.mp (config.json): komponen LegacyConfig TIDAK membaca baris
-        //   plugins di server.cfg (terbukti dari strings LegacyConfig.so —
-        //   tidak ada kunci "plugins" di kamusnya), plugin open.mp hanya dari
+        // Normalisasi daftar plugin — perilaku berbeda per jenis server:
+        // - SA-MP: normalisasi baris plugins di server.cfg (nama file .so
+        //   persis + huruf besar/kecil) supaya samp03svr bisa menemukan
+        //   pluginnya. Perilaku lama, jangan diubah.
+        // - open.mp: komponen LegacyConfig TIDAK membaca baris plugins di
+        //   server.cfg (terbukti dari strings LegacyConfig.so — tidak ada
+        //   kunci "plugins" di kamusnya), plugin open.mp hanya dari
         //   pawn.legacy_plugins di config.json. Jadi normalisasi server.cfg
         //   DILEWATI untuk open.mp, dan yang dinormalisasi adalah daftar
         //   legacy_plugins di config.json (nama ditulis TANPA .so, sesuai
-        //   dokumen resmi open.mp).
-        val cfgFirst = ServerCfgRepository().load(folderPath).getOrNull()
-        val pluginsChanged = if (cfgFirst?.source == ConfigSource.CONFIG_JSON) {
+        //   dokumen resmi open.mp). Generik untuk daftar plugin APAPUN.
+        val cfgFirst = ServerCfgRepository().load(folderPath, serverKind).getOrNull()
+        val pluginsChanged = if (serverKind == ServerKind.OPEN_MP) {
             normalizeLegacyPluginsJson(serverDir)
         } else {
             normalizePluginsLine(serverDir)
         }
-        val cfg = if (pluginsChanged) ServerCfgRepository().load(folderPath).getOrNull() else cfgFirst
+        val cfg = if (pluginsChanged) ServerCfgRepository().load(folderPath, serverKind).getOrNull() else cfgFirst
         val port = cfg?.port?.toIntOrNull()?.takeIf { it in 1..65535 }
             ?: AppConstants.DEFAULT_SAMP_PORT
         activeRconPassword = cfg?.rconPassword.orEmpty()
@@ -269,7 +278,11 @@ class SampServerService : Service() {
         // File log server: samp03svr menulis server_log.txt, open.mp menulis
         // log.txt (kunci logging.file di config.json, default "log.txt").
         // Kalau file log salah, konsol Pocket tidak menampilkan log server.
-        val logFile = File(serverDir, cfg?.logFileName ?: AppConstants.SAMP_SERVER_LOG_FILE)
+        // Kalau konfigurasi tidak terbaca (cfg null), pakai file log default
+        // sesuai jenis server yang terdeteksi.
+        val logFileName = cfg?.logFileName
+            ?: if (serverKind == ServerKind.OPEN_MP) AppConstants.OMP_DEFAULT_LOG_FILE else AppConstants.SAMP_SERVER_LOG_FILE
+        val logFile = File(serverDir, logFileName)
         val initialLogOffset = if (logFile.isFile) logFile.length() else 0L
 
         val memoryProfiles = buildQemuMemoryProfiles()
@@ -286,7 +299,8 @@ class SampServerService : Service() {
             initialLogOffset = initialLogOffset,
             lowPriority = lowPriority,
             memoryProfiles = memoryProfiles,
-            profileIndex = 0
+            profileIndex = 0,
+            serverKind = serverKind
         )
     }
 
@@ -343,7 +357,8 @@ class SampServerService : Service() {
         initialLogOffset: Long,
         lowPriority: Boolean,
         memoryProfiles: List<QemuMemoryProfile>,
-        profileIndex: Int
+        profileIndex: Int,
+        serverKind: ServerKind = ServerKind.SAMP
     ) {
         val memoryProfile = memoryProfiles[profileIndex]
         val command = buildList {
@@ -434,7 +449,8 @@ class SampServerService : Service() {
                 uptimeSec = 0L,
                 port = port,
                 profileName = profileName,
-                errorDetail = ""
+                errorDetail = "",
+                serverKind = serverKind
             )
         )
         startForegroundWithStatus(
@@ -528,7 +544,8 @@ class SampServerService : Service() {
                             initialLogOffset = initialLogOffset,
                             lowPriority = lowPriority,
                             memoryProfiles = memoryProfiles,
-                            profileIndex = nextIndex
+                            profileIndex = nextIndex,
+                            serverKind = serverKind
                         )
                     }
                 }
@@ -541,7 +558,8 @@ class SampServerService : Service() {
                     ServerRuntimeSnapshot(
                         status = ServiceStatus.STOPPED,
                         port = port,
-                        profileName = profileName
+                        profileName = profileName,
+                        serverKind = serverKind
                     )
                 )
             } else {
@@ -555,7 +573,8 @@ class SampServerService : Service() {
                         status = ServiceStatus.ERROR,
                         port = port,
                         profileName = profileName,
-                        errorDetail = msg
+                        errorDetail = msg,
+                        serverKind = serverKind
                     )
                 )
             }
@@ -760,7 +779,8 @@ class SampServerService : Service() {
                 ServerRuntimeSnapshot(
                     status = ServiceStatus.STOPPED,
                     port = snapshot.port,
-                    profileName = snapshot.profileName
+                    profileName = snapshot.profileName,
+                    serverKind = snapshot.serverKind
                 )
             )
             appendLog("[PocketSamp] Server berhenti.")
@@ -1030,7 +1050,7 @@ class SampServerService : Service() {
             return
         }
         val latestCfg = if (activeFolderPath.isNotBlank()) {
-            ServerCfgRepository().load(activeFolderPath).getOrNull()
+            ServerCfgRepository().load(activeFolderPath, activeServerKind).getOrNull()
         } else {
             null
         }

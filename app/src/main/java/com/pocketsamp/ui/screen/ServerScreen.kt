@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import com.pocketsamp.R
+import com.pocketsamp.config.ServerKind
 import com.pocketsamp.core.AppConstants
 import com.pocketsamp.core.ProcessUtils
 import com.pocketsamp.data.AppPreferencesState
@@ -95,6 +96,7 @@ import com.pocketsamp.ui.components.PocketSecondaryButton
 import com.pocketsamp.ui.components.PocketTextField
 import com.pocketsamp.ui.components.ProfileEditorDialog
 import com.pocketsamp.ui.components.ProfileSelectBottomSheet
+import com.pocketsamp.ui.components.ServerKindBadge
 import com.pocketsamp.ui.components.ServiceStatusBadge
 import com.pocketsamp.ui.theme.ConsoleTextStyle
 import com.pocketsamp.ui.theme.PocketSampColors
@@ -657,6 +659,13 @@ private fun ServerControlCard(
         ServiceStatus.ERROR -> stringResource(R.string.server_status_error)
     }
     val localEndpoint = "127.0.0.1:${serverSnapshot.port}"
+    // Label jenis server yang terdeteksi — dinamis (OMP vs SA-MP), bukan
+    // teks statis. Jenisnya ditentukan saat start dari nama executable
+    // di profil (sinyal utama) + file konfigurasi di folder server.
+    val kindLabel = when (serverSnapshot.serverKind) {
+        ServerKind.OPEN_MP -> stringResource(R.string.server_kind_omp)
+        ServerKind.SAMP -> stringResource(R.string.server_kind_samp)
+    }
 
     PocketCard {
         Column(verticalArrangement = Arrangement.spacedBy(PocketSampDimens.Space12)) {
@@ -665,10 +674,19 @@ private fun ServerControlCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                ServiceStatusBadge(
-                    status = serverSnapshot.status,
-                    label = statusLabel
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(PocketSampDimens.Space8)
+                ) {
+                    ServiceStatusBadge(
+                        status = serverSnapshot.status,
+                        label = statusLabel
+                    )
+                    ServerKindBadge(
+                        kind = serverSnapshot.serverKind,
+                        label = kindLabel
+                    )
+                }
                 Surface(
                     onClick = onNavigateToDatabase,
                     shape = RoundedCornerShape(PocketSampRadii.Pill),

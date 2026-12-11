@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketsamp.R
 import com.pocketsamp.config.ServerCfgData
+import com.pocketsamp.config.detectServerKind
 import com.pocketsamp.core.AppContainer
 import com.pocketsamp.data.FolderInspection
 import com.pocketsamp.data.ServerProfile
@@ -151,7 +152,10 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             profile.folderPath,
             profile.executableName
         )
-        val cfgResult = serverCfgRepository.load(profile.folderPath)
+        val cfgResult = serverCfgRepository.load(
+            profile.folderPath,
+            detectServerKind(profile.executableName, profile.folderPath)
+        )
         _uiState.update { state ->
             cfgResult.fold(
                 onSuccess = { loaded ->

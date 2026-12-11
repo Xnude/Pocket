@@ -184,7 +184,7 @@ fun FolderBrowserDialog(
                             Icon(
                                 imageVector = Icons.Outlined.Folder,
                                 contentDescription = null,
-                                tint = if (entry.hasServerCfg || entry.hasSampBinary) {
+                                tint = if (entry.hasServerCfg || entry.hasOmpConfig || entry.hasSampBinary) {
                                     PocketSampColors.AccentBorder
                                 } else {
                                     PocketSampColors.TextSecondary
@@ -203,6 +203,13 @@ fun FolderBrowserDialog(
                                 if (entry.hasServerCfg) {
                                     Text(
                                         text = stringResource(R.string.folder_picker_samp_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PocketSampColors.AccentBorder
+                                    )
+                                }
+                                if (entry.hasOmpConfig) {
+                                    Text(
+                                        text = stringResource(R.string.folder_picker_omp_badge),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = PocketSampColors.AccentBorder
                                     )

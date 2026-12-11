@@ -17,6 +17,38 @@ enum class ConfigSource {
     CONFIG_JSON
 }
 
+/** Jenis server yang dijalankan. Generik — tidak terikat gamemode tertentu. */
+enum class ServerKind {
+    /** SA-MP (samp03svr, server.cfg). */
+    SAMP,
+
+    /** open.mp (omp-server, config.json). */
+    OPEN_MP
+}
+
+/**
+ * Deteksi jenis server.
+ * Prioritas (ditentukan):
+ * 1. Nama executable di profil — sinyal UTAMA karena itulah binary yang
+ *    benar-benar dijalankan: "omp-server" -> OPEN_MP, "samp03svr" -> SAMP.
+ * 2. File konfigurasi di folder server — sinyal pendukung, dipakai kalau
+ *    nama executable bukan salah satu yang dikenal (mis. binary custom):
+ *    config.json ada -> OPEN_MP, server.cfg ada -> SAMP.
+ * 3. Default: SAMP (perilaku lama).
+ * Konsekuensi: executable "omp-server" + hanya server.cfg tetap OPEN_MP;
+ * executable "samp03svr" + ada config.json tetap SAMP.
+ */
+fun detectServerKind(executableName: String, folderPath: String): ServerKind {
+    val baseName = executableName.substringAfterLast('/').substringAfterLast('\\')
+        .let { if (it.endsWith(".exe", ignoreCase = true)) it.dropLast(4) else it }
+    if (baseName.equals("omp-server", ignoreCase = true)) return ServerKind.OPEN_MP
+    if (baseName.equals("samp03svr", ignoreCase = true)) return ServerKind.SAMP
+    val folder = File(folderPath)
+    if (File(folder, AppConstants.OMP_CFG_FILE).isFile) return ServerKind.OPEN_MP
+    if (File(folder, AppConstants.SAMP_CFG_FILE).isFile) return ServerKind.SAMP
+    return ServerKind.SAMP
+}
+
 @Immutable
 data class ServerCfgData(
     val hostname: String = "SA-MP Server",
@@ -39,18 +71,40 @@ data class ServerCfgData(
 
 class ServerCfgRepository {
 
-    suspend fun load(folderPath: String): Result<ServerCfgData> = withContext(Dispatchers.IO) {
+    /**
+     * Muat konfigurasi server dari folder.
+     * - kind SAMP: hanya server.cfg (perilaku lama, jangan diubah).
+     * - kind OPEN_MP: config.json dulu; kalau tidak ada (atau gagal parse),
+     *   fallback ke server.cfg — komponen LegacyConfig open.mp membaca
+     *   server.cfg untuk kunci lama (port/maxplayers/rcon_password/dll),
+     *   TAPI tidak untuk baris plugins (plugin open.mp hanya dari
+     *   pawn.legacy_plugins di config.json).
+     * Nama file log disesuaikan dengan jenis server: open.mp menulis
+     * log.txt (atau logging.file dari config.json), samp03svr menulis
+     * server_log.txt.
+     */
+    suspend fun load(
+        folderPath: String,
+        kind: ServerKind = ServerKind.SAMP
+    ): Result<ServerCfgData> = withContext(Dispatchers.IO) {
         try {
-            // open.mp dulu: config.json adalah sumber utama omp-server.
-            // Kalau config.json ada tapi gagal di-parse, fallback ke server.cfg
-            // (komponen LegacyConfig open.mp juga membaca server.cfg untuk
-            // kunci lama seperti port/maxplayers/rcon_password — tapi TIDAK
-            // untuk baris plugins; plugin open.mp hanya dari
-            // pawn.legacy_plugins di config.json).
-            val jsonFile = File(folderPath, AppConstants.OMP_CFG_FILE)
-            if (jsonFile.isFile) {
-                val parsed = runCatching { parseConfigJson(jsonFile.readText(Charsets.UTF_8)) }.getOrNull()
-                if (parsed != null) return@withContext Result.success(parsed)
+            if (kind == ServerKind.OPEN_MP) {
+                val jsonFile = File(folderPath, AppConstants.OMP_CFG_FILE)
+                if (jsonFile.isFile) {
+                    val parsed = runCatching { parseConfigJson(jsonFile.readText(Charsets.UTF_8)) }.getOrNull()
+                    if (parsed != null) return@withContext Result.success(parsed)
+                }
+                val cfgFile = File(folderPath, AppConstants.SAMP_CFG_FILE)
+                if (!cfgFile.isFile) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Berkas ${AppConstants.OMP_CFG_FILE} tidak ditemukan")
+                    )
+                }
+                val raw = cfgFile.readText(Charsets.UTF_8)
+                val parsed = parseRaw(raw)
+                // Fallback server.cfg untuk open.mp: port/RCON/dll dari
+                // server.cfg, tapi file log tetap log.txt (open.mp).
+                return@withContext Result.success(parsed.copy(logFileName = AppConstants.OMP_DEFAULT_LOG_FILE))
             }
             val cfgFile = File(folderPath, AppConstants.SAMP_CFG_FILE)
             if (!cfgFile.isFile) {
@@ -135,7 +189,7 @@ class ServerCfgRepository {
         if (!cfgFile.isFile) {
             return Result.failure(IllegalStateException("Gagal memverifikasi berkas tersimpan"))
         }
-        Result.success(parseRaw(cfgFile.readText(Charsets.UTF_8)))
+        return Result.success(parseRaw(cfgFile.readText(Charsets.UTF_8)))
     }
 
     private fun saveStructuredJson(folderPath: String, data: ServerCfgData): Result<ServerCfgData> {
@@ -167,7 +221,7 @@ class ServerCfgRepository {
         if (!jsonFile.isFile) {
             return Result.failure(IllegalStateException("Gagal memverifikasi berkas tersimpan"))
         }
-        Result.success(parseConfigJson(jsonFile.readText(Charsets.UTF_8)))
+        return Result.success(parseConfigJson(jsonFile.readText(Charsets.UTF_8)))
     }
 
     suspend fun saveRaw(

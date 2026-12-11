@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketsamp.R
+import com.pocketsamp.config.detectServerKind
 import com.pocketsamp.core.AppContainer
 import com.pocketsamp.core.ProcessUtils
 import com.pocketsamp.data.AppPreferencesState
@@ -248,7 +249,10 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            val cfg = serverCfgRepository.load(profile.folderPath).getOrNull()
+            val cfg = serverCfgRepository.load(
+                profile.folderPath,
+                detectServerKind(profile.executableName, profile.folderPath)
+            ).getOrNull()
             if (cfg != null && cfg.rconPassword.isBlank()) {
                 _feedback.value = ServerUiFeedback(
                     message = app.getString(R.string.server_rcon_missing_password),

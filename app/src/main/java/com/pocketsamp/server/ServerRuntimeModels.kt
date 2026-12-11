@@ -1,6 +1,7 @@
 package com.pocketsamp.server
 
 import androidx.compose.runtime.Immutable
+import com.pocketsamp.config.ServerKind
 
 enum class ServiceStatus {
     STOPPED,
@@ -18,7 +19,8 @@ data class ServerRuntimeSnapshot(
     val uptimeSec: Long = 0L,
     val port: Int = 7777,
     val profileName: String = "",
-    val errorDetail: String = ""
+    val errorDetail: String = "",
+    val serverKind: ServerKind = ServerKind.SAMP
 )
 
 @Immutable
