@@ -141,14 +141,19 @@ jobs:
           make -j"$(nproc)" install
           ls -l "$PREFIX/lib/libz.a"
 
-      - name: Build libffi (static, meson)
+      - name: Build libffi (static, autotools)
         run: |
           cd "$WORKDIR"
           tar -xzf libffi-${LIBFFI_VERSION}.tar.gz
-          meson setup libffi-build libffi-${LIBFFI_VERSION} \
-            --cross-file="$CROSS_FILE" --prefix="$PREFIX" \
-            --default-library=static --buildtype=release
-          ninja -C libffi-build install
+          cd libffi-${LIBFFI_VERSION}
+          # Tarball release libffi TIDAK berisi meson.build (hanya di git),
+          # jadi pakai autotools (cara yang dipakai Termux untuk Android).
+          export CC="${NDK_BIN}/aarch64-linux-android24-clang --sysroot=${NDK_SYSROOT}"
+          export AR="${NDK_BIN}/llvm-ar"
+          export RANLIB="${NDK_BIN}/llvm-ranlib"
+          ./configure --host=aarch64-linux-android --prefix="$PREFIX" \
+            --disable-shared --enable-static --disable-docs
+          make -j"$(nproc)" install
           ls -l "$PREFIX/lib/libffi.a" "$PREFIX/lib/pkgconfig/libffi.pc"
 
       - name: Build pcre2 (static, cmake)
